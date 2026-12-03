@@ -1,5 +1,7 @@
 """PyTorch Lightning training script for the weather forecasting model"""
 
+from datetime import timedelta
+
 import click
 import datasets
 import numpy as np
@@ -165,68 +167,90 @@ def get_mean_stds():
 means, stds = get_mean_stds()
 
 
-def process_data(data):
-    """Process the input data."""
-    data.update(
-        {
-            key: np.expand_dims(np.asarray(value), axis=-1)
-            for key, value in data.items()
-            if key.replace("current_", "").replace("next_", "") in means.keys()
-            and np.asarray(value).ndim == 2
-        }
-    )  # Add third dimension for ones with 2
-    input_data = {
-        key.replace("current_", ""): torch.from_numpy(
-            (value - means[key.replace("current_", "")]) / stds[key.replace("current_", "")]
-        )
-        for key, value in data.items()
-        if "current" in key and "time" not in key
-    }
-    output_data = {
-        key.replace("next_", ""): torch.from_numpy(
-            (value - means[key.replace("next_", "")]) / stds[key.replace("next_", "")]
-        )
-        for key, value in data.items()
-        if "next" in key and "time" not in key
-    }
-    lat_lons = np.array(
-        np.meshgrid(np.asarray(data["latitude"]).flatten(), np.asarray(data["longitude"]).flatten())
-    ).T.reshape((-1, 2))
+# Offsets are minutes relative to the current forecast time. The legacy ordering is
+# part of the input layout used by existing 605-output checkpoints.
+SOLAR_OFFSETS = {
+    "legacy": (0, *range(-720, 721, 60)),
+    "solar-static": tuple(range(-720, 721, 144)),
+}
+STATIC_FIELDS = ("HGT", "LAND")
+
+
+def gfs_dimensions(aux_layout):
+    """Return the physical and auxiliary widths of the 2-degree GFS dataset."""
+    n_static = len(STATIC_FIELDS) if aux_layout == "solar-static" else 0
+    return 605 - n_static, len(SOLAR_OFFSETS[aux_layout]) + 6 + n_static
+
+
+def process_data(data, aux_layout="legacy"):
+    """Normalize a GFS pair and assemble the requested input layout."""
+    offsets = SOLAR_OFFSETS[aux_layout]
+    latitudes = np.asarray(data["latitude"]).ravel()
+    longitudes = np.asarray(data["longitude"]).ravel()
+    grid_shape = (len(latitudes), len(longitudes))
+    lat_lons = np.stack(np.meshgrid(latitudes, longitudes, indexing="ij"), axis=-1).reshape(-1, 2)
+
+    def normalized_fields(prefix):
+        result = {}
+        for key, raw in data.items():
+            if not key.startswith(prefix) or "time" in key:
+                continue
+            name = key[len(prefix) :]
+            if aux_layout == "solar-static" and prefix == "next_" and name in STATIC_FIELDS:
+                continue
+            values = np.asarray(raw)
+            if values.ndim == 2:
+                values = values[..., None]
+            if aux_layout == "solar-static" and (
+                values.ndim != 3 or values.shape[:2] != grid_shape
+            ):
+                raise ValueError(
+                    f"{key} has shape {values.shape}, expected {grid_shape} + channels"
+                )
+            result[name] = torch.from_numpy((values - means[name]) / stds[name])
+        return result
+
+    current = normalized_fields("current_")
+    future = normalized_fields("next_")
+    static = []
+    if aux_layout == "solar-static":
+        # GFS HGT.surface is terrain height in metres; LAND.surface is the land fraction.
+        for name in STATIC_FIELDS:
+            if name not in current or current[name].shape != (*grid_shape, 1):
+                raise ValueError(f"solar-static requires a single current_{name} field on the grid")
+            static.append(current.pop(name).reshape(-1, 1))
+        if current.keys() != future.keys():
+            raise ValueError("Current and next GFS weather fields must match")
+        if any(current[name].shape != future[name].shape for name in current):
+            raise ValueError(
+                "Current and next GFS weather fields must have matching channel counts"
+            )
+        # Match each target to its input channel even when the record keys are interleaved.
+        future = {name: future[name] for name in current}
+
+    input_data = torch.cat(list(current.values()), dim=-1)
+    output_data = torch.cat(list(future.values()), dim=-1)
+    if aux_layout == "legacy":
+        input_data = input_data.transpose(0, 1)
+        output_data = output_data.transpose(0, 1)
+    input_data = input_data.reshape(-1, input_data.shape[-1])
+    output_data = output_data.reshape(-1, output_data.shape[-1])
+
     sin_lat_lons = np.sin(lat_lons * np.pi / 180.0)
     cos_lat_lons = np.cos(lat_lons * np.pi / 180.0)
     date = pd.to_datetime(data["timestamps"][0], utc=True)
-    solar_times = [
-        np.array(
+    current_time = date.to_pydatetime()
+    solar_times = []
+    for offset in offsets:
+        when = current_time + timedelta(minutes=offset)
+        solar_times.append(
             [
-                extraterrestrial_irrad(
-                    when=date.to_pydatetime(), latitude_deg=lat, longitude_deg=lon
-                )
+                extraterrestrial_irrad(when=when, latitude_deg=lat, longitude_deg=lon)
                 for lat, lon in lat_lons
             ]
         )
-    ]
-    for when in pd.date_range(
-        date - pd.Timedelta("12 hours"), date + pd.Timedelta("12 hours"), freq="1H"
-    ):
-        solar_times.append(
-            np.array(
-                [
-                    extraterrestrial_irrad(
-                        when=when.to_pydatetime(), latitude_deg=lat, longitude_deg=lon
-                    )
-                    for lat, lon in lat_lons
-                ]
-            )
-        )
-    solar_times = np.array(solar_times)
-    # Normalize to between -1 and 1
-    solar_times -= const.SOLAR_MEAN
-    solar_times /= const.SOLAR_STD
-    input_data = torch.concat([value for _, value in input_data.items()], dim=-1)
-    output_data = torch.concat([value for _, value in output_data.items()], dim=-1)
-    input_data = input_data.transpose(0, 1).reshape(-1, input_data.shape[-1])
-    output_data = output_data.transpose(0, 1).reshape(-1, input_data.shape[-1])
-    day_of_year = pd.to_datetime(data["timestamps"][0], utc=True).dayofyear / 366.0
+    solar_times = (np.asarray(solar_times) - const.SOLAR_MEAN) / const.SOLAR_STD
+    day_of_year = date.dayofyear / 366.0
     sin_of_year = np.ones_like(lat_lons)[:, 0] * np.sin(day_of_year)
     cos_of_year = np.ones_like(lat_lons)[:, 0] * np.cos(day_of_year)
     to_concat = [
@@ -236,7 +260,8 @@ def process_data(data):
         torch.from_numpy(cos_lat_lons),
         torch.from_numpy(np.expand_dims(sin_of_year, axis=-1)),
         torch.from_numpy(np.expand_dims(cos_of_year, axis=-1)),
-    ]  # , landsea_fixed]
+        *static,
+    ]
     input_data = torch.concat(to_concat, dim=-1)
     new_data = {
         "input": input_data.float().numpy(),
@@ -260,29 +285,32 @@ class GraphDataModule(pl.LightningDataModule):
         train_dataloader: Create training dataloader.
     """
 
-    def __init__(self, deg: str = "2.0", batch_size: int = 1):
+    def __init__(self, deg: str = "2.0", batch_size: int = 1, aux_layout: str = "legacy"):
         """
         Initialize the GraphDataModule object by loading and processing data.
 
         Args:
             deg : Resolution of the dataset.
             batch_size : Batch size for the dataloader.
+            aux_layout : GFS input and target layout.
         """
         super().__init__()
         self.batch_size = batch_size
         self.dataset = datasets.load_dataset(
             "openclimatefix/gfs-surface-pressure-2deg", split="train+validation", streaming=False
         )
+        feature_dim, aux_dim = gfs_dimensions(aux_layout)
         features = datasets.Features(
             {
-                "input": datasets.Array2D(shape=(16380, 637), dtype="float32"),
-                "output": datasets.Array2D(shape=(16380, 605), dtype="float32"),
+                "input": datasets.Array2D(shape=(16380, feature_dim + aux_dim), dtype="float32"),
+                "output": datasets.Array2D(shape=(16380, feature_dim), dtype="float32"),
                 "has_nans": datasets.Value("bool"),
             }
         )
         self.dataset = (
             self.dataset.map(
                 process_data,
+                fn_kwargs={"aux_layout": aux_layout},
                 remove_columns=self.dataset.column_names,
                 features=features,
                 num_proc=16,
@@ -420,7 +448,14 @@ class LitGraphForecaster(pl.LightningModule):
     help="Where to save the zarr files",
     type=click.INT,
 )
-def run(num_blocks, hidden, batch, gpus):
+@click.option(
+    "--aux-layout",
+    type=click.Choice(list(SOLAR_OFFSETS)),
+    default="legacy",
+    show_default=True,
+    help="solar-static uses input-only height and land mask with 11 solar samples.",
+)
+def run(num_blocks, hidden, batch, gpus, aux_layout):
     """
     Trainig process.
 
@@ -429,6 +464,7 @@ def run(num_blocks, hidden, batch, gpus):
         hidden: Hidden dimension.
         batch : Batch size.
         gpus : Number of GPUs.
+        aux_layout : GFS input and target layout.
 
     Returns:
         None
@@ -444,8 +480,15 @@ def run(num_blocks, hidden, batch, gpus):
         )
     ).T.reshape((-1, 2))
     checkpoint_callback = ModelCheckpoint(dirpath="./", save_top_k=2, monitor="loss")
-    dset = GraphDataModule(batch_size=batch)
-    model = LitGraphForecaster(lat_lons=lat_lons, num_blocks=num_blocks, hidden_dim=hidden)
+    dset = GraphDataModule(batch_size=batch, aux_layout=aux_layout)
+    feature_dim, aux_dim = gfs_dimensions(aux_layout)
+    model = LitGraphForecaster(
+        lat_lons=lat_lons,
+        feature_dim=feature_dim,
+        aux_dim=aux_dim,
+        num_blocks=num_blocks,
+        hidden_dim=hidden,
+    )
     trainer = pl.Trainer(
         accelerator="gpu",
         devices=gpus,
