@@ -21,6 +21,7 @@ import torch
 from torch_geometric.data import Data
 
 from graph_weather.models.layers.graph_net_block import MLP, GraphProcessor
+from graph_weather.utils import global_h3_latent_rows
 
 
 class AssimilatorDecoder(torch.nn.Module):
@@ -69,12 +70,7 @@ class AssimilatorDecoder(torch.nn.Module):
         self.base_h3_grid = sorted(list(h3.uncompact_cells(h3.get_res0_cells(), resolution)))
         self.num_h3 = len(self.base_h3_grid)
         self.h3_grid = [h3.latlng_to_cell(lat, lon, resolution) for lat, lon in lat_lons]
-        self.h3_to_index = {}
-        h_index = len(self.base_h3_grid)
-        for h in self.base_h3_grid:
-            if h not in self.h3_to_index:
-                h_index -= 1
-                self.h3_to_index[h] = h_index
+        self.h3_to_index = global_h3_latent_rows(self.base_h3_grid)
         self.h3_mapping = {}
         for h, value in enumerate(self.h3_grid):
             self.h3_mapping[h + self.num_h3] = value

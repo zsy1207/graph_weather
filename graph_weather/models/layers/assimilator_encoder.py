@@ -31,6 +31,7 @@ import torch
 from torch_geometric.data import Data
 
 from graph_weather.models.layers.graph_net_block import MLP, GraphProcessor
+from graph_weather.utils import global_h3_latent_rows
 
 
 class AssimilatorEncoder(torch.nn.Module):
@@ -72,7 +73,7 @@ class AssimilatorEncoder(torch.nn.Module):
         self.input_dim = input_dim
         self.resolution = resolution
         self.base_h3_grid = sorted(list(h3.uncompact_cells(h3.get_res0_cells(), resolution)))
-        self.base_h3_map = {h_i: i for i, h_i in enumerate(self.base_h3_grid)}
+        self.base_h3_map = global_h3_latent_rows(self.base_h3_grid)
         self.h3_mapping = {}
         self.latent_graph = self.create_latent_graph()
 
@@ -183,13 +184,7 @@ class AssimilatorEncoder(torch.nn.Module):
         h3_grid = [
             h3.latlng_to_cell(lat, lon, self.resolution) for lat, lon, height in lat_lons_heights
         ]
-        h3_mapping = {}
-        h_index = len(self.base_h3_grid)
-        for h in self.base_h3_grid:
-            if h not in h3_mapping:
-                h_index -= 1
-                h3_mapping[h] = h_index + num_latlons
-        self.h3_mapping = h3_mapping
+        self.h3_mapping = {cell: num_latlons + row for cell, row in self.base_h3_map.items()}
         # Now have the h3 grid mapping, the bipartite graph of edges connecting lat/lon to h3 nodes
         # Should have vertical and horizontal difference
         h3_distances = []
