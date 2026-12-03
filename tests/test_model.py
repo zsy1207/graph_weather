@@ -271,6 +271,27 @@ def test_normalized_loss():
     assert torch.isclose(loss, expected_loss, atol=1e-4)
 
 
+def test_normalized_loss_is_invariant_to_node_order():
+    coords = [(60.0, 0.0), (0.0, 0.0)]
+    pred = torch.tensor([[[1.0], [0.0]]])
+    target = torch.zeros_like(pred)
+    criterion = NormalizedMSELoss(feature_variance=[1.0], lat_lons=coords)
+    reordered = NormalizedMSELoss(feature_variance=[1.0], lat_lons=coords[::-1])
+
+    loss = criterion(pred, target)
+    torch.testing.assert_close(loss, reordered(pred.flip(1), target.flip(1)))
+    torch.testing.assert_close(loss, torch.tensor(0.25))
+
+
+def test_normalized_loss_unequal_latitude_counts():
+    coords = [(0.0, 0.0), (0.0, 90.0), (60.0, 0.0)]
+    criterion = NormalizedMSELoss(feature_variance=[4.0, 1.0], lat_lons=coords, normalize=True)
+    pred = torch.tensor([[[[0.0, 2.0], [4.0, 0.0], [2.0, 1.0]]]])
+
+    # Channel-averaged normalized errors are [2, 2, 1]; latitude weights are [1, 1, 0.5].
+    torch.testing.assert_close(criterion(pred, torch.zeros_like(pred)), torch.tensor(1.5))
+
+
 def test_image_meta_model():
     batch = 2
     channels = 3

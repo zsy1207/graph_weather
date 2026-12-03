@@ -58,7 +58,7 @@ class NormalizedMSELoss(torch.nn.Module):
 
         Args:
             feature_variance: Variance for each of the physical features
-            lat_lons: List of lat/lon pairs, used to generate weighting
+            lat_lons: Latitude/longitude pairs in the flattened spatial order of the predictions.
             device: checks for device whether it supports gpu or not
             normalize: option for normalize
         """
@@ -66,12 +66,8 @@ class NormalizedMSELoss(torch.nn.Module):
         super().__init__()
         self.feature_variance = torch.tensor(feature_variance)
         assert not torch.isnan(self.feature_variance).any()
-        # Compute unique latitudes from the provided lat/lon pairs.
-        unique_lats = sorted(set(lat for lat, _ in lat_lons))
-        # Use the cosine of each unique latitude (converted to radians) as its weight.
-        self.weights = torch.tensor(
-            [np.cos(lat * np.pi / 180.0) for lat in unique_lats], dtype=torch.float
-        )
+        latitudes = np.asarray([lat for lat, _ in lat_lons], dtype=np.float64)
+        self.weights = torch.as_tensor(np.cos(np.deg2rad(latitudes)), dtype=torch.float)
         self.normalize = normalize
         assert not torch.isnan(self.weights).any()
 
@@ -104,23 +100,8 @@ class NormalizedMSELoss(torch.nn.Module):
         # Mean of the physical variables
         out = out.mean(-1)
 
-        # Flatten all dimensions except the batch dimension.
-        B, *dims = out.shape
-        num_nodes = np.prod(
-            dims
-        )  # Total number of grid nodes (e.g., if grid is HxW, then num_nodes = H*W)
-        out = out.view(B, num_nodes)
-
-        # Determine the number of unique latitude weights and infer the number of grid columns.
-        num_unique = self.weights.shape[0]  # e.g., number of unique latitudes (rows)
-        num_lon = num_nodes // num_unique  # e.g. if 2592 nodes and 36 unique lat, then num_lon=72
-
-        # Tile the unique latitude weights into a full weight grid
-        weight_grid = self.weights.unsqueeze(1).expand(num_unique, num_lon).reshape(1, num_nodes)
-        weight_grid = weight_grid.expand(B, num_nodes)  # Now weight_grid is [B, num_nodes]
-
-        # Multiply the per-node error by the corresponding weight.
-        out = out * weight_grid
+        # Broadcast each node's latitude weight across the batch.
+        out = out * self.weights.reshape(out.shape[1:])
 
         assert not torch.isnan(out).any()
         return out.mean()
