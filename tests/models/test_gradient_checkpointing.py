@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 
+from graph_weather import GraphWeatherAssimilator, GraphWeatherForecaster
 from graph_weather.models import GraphCast, GraphCastConfig
 from graph_weather.models.layers.decoder import Decoder
 from graph_weather.models.layers.encoder import Encoder
@@ -362,6 +363,51 @@ def test_efficient_batching_unaffected():
 
 
 # Gradient flow tests
+
+
+@pytest.mark.parametrize("model_class", [GraphWeatherForecaster, GraphWeatherAssimilator])
+def test_model_checkpointing_recomputes_latent_processor(model_class):
+    """Enabling checkpointing recomputes the latent block and preserves training gradients."""
+    torch.manual_seed(42)
+    lat_lons = [(-5.0, -5.0), (5.0, 5.0)]
+    options = dict(
+        resolution=0,
+        node_dim=8,
+        edge_dim=8,
+        hidden_dim_processor_node=8,
+        hidden_dim_processor_edge=8,
+        hidden_dim_decoder=8,
+        num_blocks=1,
+    )
+    if model_class is GraphWeatherForecaster:
+        options.update(feature_dim=2, aux_dim=0)
+        locations = ()
+    else:
+        options.update(observation_dim=2, analysis_dim=2)
+        locations = (torch.tensor([[lat, lon, 0.0] for lat, lon in lat_lons]),)
+
+    baseline = model_class(lat_lons, **options)
+    checkpointed = model_class(lat_lons, use_checkpointing=True, **options)
+    checkpointed.load_state_dict(baseline.state_dict())
+    features = torch.randn(1, len(lat_lons), 2)
+    target = torch.randn_like(features)
+    expected = baseline(features, *locations)
+    torch.nn.functional.mse_loss(expected, target).backward()
+
+    calls = []
+    block = checkpointed.processor.graph_processor.blocks[0]
+    with block.register_forward_pre_hook(lambda module, args: calls.append(module)):
+        actual = checkpointed(features, *locations)
+        assert len(calls) == 1
+        torch.nn.functional.mse_loss(actual, target).backward()
+        assert len(calls) == 2
+
+    torch.testing.assert_close(actual, expected)
+    for param, reference in zip(
+        checkpointed.processor.parameters(), baseline.processor.parameters()
+    ):
+        assert reference.grad is not None
+        torch.testing.assert_close(param.grad, reference.grad)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
