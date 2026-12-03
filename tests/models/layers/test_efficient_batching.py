@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 
+from graph_weather.models.layers.assimilator_encoder import AssimilatorEncoder
 from graph_weather.models.layers.decoder import Decoder
 from graph_weather.models.layers.encoder import Encoder
 from graph_weather.models.layers.processor import Processor
@@ -18,6 +19,34 @@ def create_lat_lon_grid(resolution_deg: float):
         for lon in lons:
             lat_lons.append((float(lat), float(lon)))
     return lat_lons
+
+
+@pytest.mark.parametrize("encoder_type", [Encoder, AssimilatorEncoder])
+def test_sparse_encoder_batch_matches_individual_samples(encoder_type):
+    """Unconnected H3 nodes still occupy space in every sample's node tensor."""
+    torch.manual_seed(42)
+    lat_lons = [(0.0, 0.0), (1.0, 1.0)]
+    options = dict(
+        resolution=0,
+        input_dim=2,
+        output_dim=8,
+        output_edge_dim=8,
+        hidden_dim_processor_node=8,
+        hidden_dim_processor_edge=8,
+    )
+    if encoder_type is Encoder:
+        encoder = Encoder(lat_lons, **options)
+        args = ()
+    else:
+        encoder = AssimilatorEncoder(**options)
+        args = (torch.tensor([[lat, lon, 0.0] for lat, lon in lat_lons]),)
+
+    features = torch.randn(3, len(lat_lons), 2)
+    encoder.eval()
+    with torch.no_grad():
+        batched, _, _ = encoder(features, *args)
+        individual = [encoder(sample, *args)[0] for sample in features.split(1)]
+    torch.testing.assert_close(batched, torch.cat(individual))
 
 
 @pytest.mark.parametrize("batch_size", [1, 2])
