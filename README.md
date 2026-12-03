@@ -108,6 +108,21 @@ We also plan trying out adaptive meshes, and predicting future satellite imagery
 Training data will be available through HuggingFace Datasets for the GFS forecasts. The initial set of data is available for [GFSv16 forecasts, raw observations, and FNL Analysis files from 2016 to 2022](https://huggingface.co/datasets/openclimatefix/gfs-reforecast), and for [ERA5 Reanlaysis](https://huggingface.co/datasets/openclimatefix/era5-reanalysis). MetOffice NWP forecasts we cannot
 redistribute, but can be accessed through [CEDA](https://data.ceda.ac.uk/).
 
+The 2° GFS Lightning trainer defaults to the legacy 637-input, 605-output layout used by existing
+checkpoints. For a new training run with input-only terrain and land fraction, run:
+
+```bash
+python -m train.pl_graph_weather --aux-layout solar-static
+```
+
+This layout predicts 603 weather channels. In latitude-major, longitude-minor grid order, each
+input row contains those weather channels followed by 11 solar irradiances, the existing six
+coordinate and calendar channels, surface geopotential height (`current_HGT` in metres), and
+land fraction (`current_LAND` from 0 to 1). It uses the GFS surface statistics for the two
+static fields. Solar samples run in chronological order from 12 hours before to 12 hours after the
+current UTC time, at 144-minute intervals. This uniform spacing is an implementation choice.
+Models trained with this 622-input layout require checkpoints with the corresponding dimensions.
+
 ## Contributors ✨
 
 Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/docs/en/emoji-key)):
