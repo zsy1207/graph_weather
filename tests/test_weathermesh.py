@@ -24,19 +24,21 @@ def test_weathermesh_encoder():
     x_2d = torch.randn(1, 2, 32, 64)
     x_3d = torch.randn(1, 1, 25, 32, 64)
     out = encoder(x_2d, x_3d)
-    assert out.shape == (1, 5, 4, 8, 8)
+    # The pressure path downsamples only horizontally; the surface adds one depth slice.
+    assert out.shape == (1, 26, 4, 8, 8)
 
 
 def test_weathermesh_processor():
     processor = WeatherMeshProcessor(latent_dim=8, n_layers=2, num_heads=1)
-    x = torch.randn(1, 26, 32, 64, 8)
+    # Keep the CPU attention mask small while exercising the default (5, 7, 7) kernel.
+    x = torch.randn(1, 6, 8, 16, 8)
     out = processor(x)
-    assert out.shape == (1, 26, 32, 64, 8)
+    assert out.shape == (1, 6, 8, 16, 8)
 
 
 def test_weathermesh_decoder():
     decoder = WeatherMeshDecoder(
-        latent_dim=8,
+        latent_dim=16,  # The CPU attention backend needs at least 8 channels per head.
         output_channels_2d=8,
         output_channels_3d=4,
         kernel_size=(3, 3, 3),
@@ -44,10 +46,10 @@ def test_weathermesh_decoder():
         hidden_dim=8,
         num_transformer_layers=1,
     )
-    x = torch.randn(1, 6, 32, 64, 8)
+    x = torch.randn(1, 6, 8, 16, 16)
     out = decoder(x)
-    assert out[0].shape == (1, 8, 256, 512)
-    assert out[1].shape == (1, 4, 5, 256, 512)
+    assert out[0].shape == (1, 8, 64, 128)
+    assert out[1].shape == (1, 4, 5, 64, 128)
 
 
 def test_weathermesh():
@@ -59,7 +61,7 @@ def test_weathermesh():
         surface_channels=8,
         pressure_channels=4,
         pressure_levels=5,
-        latent_dim=4,
+        latent_dim=8,
         encoder_num_conv_blocks=1,
         encoder_num_transformer_layers=1,
         encoder_hidden_dim=4,
