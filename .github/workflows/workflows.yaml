@@ -3,7 +3,7 @@ name: Python package
 on:
   push:
   pull_request:
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize]
 jobs:
   pytest:
     runs-on: ${{ matrix.os }}
@@ -13,11 +13,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.12"]
-        torch-version: [2.7.0]
+        torch-version: [2.7.1]
         environment: ["default"]
         include:
-          - torch-version: 2.7.0
-            torchvision-version: 0.21.0
+          - torch-version: 2.7.1
+            torchvision-version: 0.22.1
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
@@ -29,6 +29,18 @@ jobs:
           pixi run -e ${{ matrix.environment }} pip install coverage==7.4.3 pytest-cov
           pixi run -e ${{ matrix.environment }} installnat
           pixi run -e ${{ matrix.environment }} install
+      - name: Check the runtime after pip installs
+        run: |
+          pixi run -e ${{ matrix.environment }} python - <<'PY'
+          from importlib.metadata import version
+          expected = "${{ matrix.torch-version }}"
+          actual = version("torch").split("+")[0]
+          if actual != expected:
+              raise RuntimeError(f"Expected PyTorch {expected} for the PyG wheels, found {actual}")
+          import natten, pyg_lib, torch, torch_cluster, torch_scatter, torch_sparse, torch_spline_conv
+          print(f"Verified torch {torch.__version__}; torch_scatter {torch_scatter.__version__}")
+          from nnja_ai import DataCatalog
+          PY
       - name: Setup with pytest-cov
         run: |
           # make PYTESTCOV

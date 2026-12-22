@@ -81,9 +81,15 @@ torchvision = {version = "*", index = "https://download.pytorch.org/whl/cu128"}
 torch = { version = ">=2.7.0", index = "https://download.pytorch.org/whl/cpu" }
 torchvision = {version = "*", index = "https://download.pytorch.org/whl/cpu"}
 
+# The CPU PyG wheels installed by installpyg are built for the PyTorch 2.7 ABI.
+[tool.pixi.feature.cpu.dependencies]
+pytorch = { version = "==2.7.1", build = "cpu*" }
+torchvision = { version = "==0.22.1", build = "cpu*" }
+
 [tool.pixi.feature.cpu.pypi-dependencies]
-torch = { version = ">=2.7.0", index = "https://download.pytorch.org/whl/cpu" }
-torchvision = {version = "*", index = "https://download.pytorch.org/whl/cpu"}
+# 0.7.3 has a source distribution on macOS and can run against the 2.7 CPU ABI.
+torch-harmonics = "==0.7.3"
+nnja-ai = "==1.0.0"
 
 [tool.pixi.environments]
 default = ["cpu"]
