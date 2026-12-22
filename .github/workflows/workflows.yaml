@@ -40,6 +40,9 @@ jobs:
           import natten, pyg_lib, torch, torch_cluster, torch_scatter, torch_sparse, torch_spline_conv
           print(f"Verified torch {torch.__version__}; torch_scatter {torch_scatter.__version__}")
           from nnja_ai import DataCatalog
+          from torch_geometric.nn import knn
+          points = torch.tensor([[0.0, 0.0], [2.0, 0.0]])
+          assert knn(points, points, k=1).tolist() == [[0, 1], [0, 1]]
           PY
       - name: Setup with pytest-cov
         run: |

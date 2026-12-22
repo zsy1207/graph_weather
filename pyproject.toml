@@ -87,6 +87,8 @@ pytorch = { version = "==2.7.1", build = "cpu*" }
 torchvision = { version = "==0.22.1", build = "cpu*" }
 
 [tool.pixi.feature.cpu.pypi-dependencies]
+# PyG 2.8 KNN requires pyg-lib >=0.6, unavailable for Torch 2.7.
+torch_geometric = "==2.7.0"
 # 0.7.3 has a source distribution on macOS and can run against the 2.7 CPU ABI.
 torch-harmonics = "==0.7.3"
 nnja-ai = "==1.0.0"
