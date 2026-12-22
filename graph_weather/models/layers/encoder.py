@@ -203,7 +203,8 @@ class Encoder(torch.nn.Module):
                 [features, einops.repeat(self.h3_nodes, "n f -> b n f", b=batch_size)],
                 dim=1,
             )
-            # Cat with the h3 nodes to have correct amount of nodes, and in right order
+            # Include H3 nodes with no incoming edges in each sample's stride.
+            nodes_per_sample = features.size(1)
             features = einops.rearrange(features, "b n f -> (b n) f")
             out = self.node_encoder(features)  # Encode to 256 from 78
             edge_attr = self.edge_encoder(
@@ -214,10 +215,7 @@ class Encoder(torch.nn.Module):
             # Expand edge index correct number of times while adding the proper
             # number to the edge index
             edge_index = torch.cat(
-                [
-                    self.graph.edge_index + i * torch.max(self.graph.edge_index) + i
-                    for i in range(batch_size)
-                ],
+                [self.graph.edge_index + i * nodes_per_sample for i in range(batch_size)],
                 dim=1,
             )
             out, _ = self.graph_processor(out, edge_index, edge_attr)  # Message Passing
