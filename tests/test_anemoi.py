@@ -67,8 +67,19 @@ def test_anemoi_dataset():
 
 
 def test_normalization():
-    """Test that normalization is working correctly"""
-    with patch("graph_weather.data.anemoi_dataloader.open_dataset", new=fake_open_dataset):
+    """Check normalized inputs and next-step targets at every grid point."""
+    temperature = [
+        [[0.1, 0.5], [0.7, 0.7]],
+        [[0.5, 0.3], [0.7, 0.5]],
+        [[0.3, 0.9], [0.1, 0.7]],
+    ]
+    data = xr.Dataset(
+        {"temperature": (("time", "lat", "lon"), temperature)},
+        coords={"time": pd.date_range("2020-01-01", periods=3), "lat": [0, 1], "lon": [10, 11]},
+    )
+    # Each row is a flattened grid in units of 0.2, adjusted for the denominator's epsilon.
+    expected = np.array([[-2, 0, 1, 1], [0, -1, 1, 0], [-1, 2, -2, 1]]) * (0.2 / 0.200001)
+    with patch("graph_weather.data.anemoi_dataloader.open_dataset", return_value=data):
         dataset = AnemoiDataset(
             dataset_name="synthetic",
             features=["temperature"],
@@ -77,8 +88,11 @@ def test_normalization():
             stds={"temperature": 0.2},
         )
         samples = []
-        for i in range(min(3, len(dataset))):
-            input_data, _ = dataset[i]
+        assert len(dataset) == 2
+        for i in range(len(dataset)):
+            input_data, target_data = dataset[i]
+            np.testing.assert_allclose(input_data[:, 0], expected[i], rtol=1e-7, atol=1e-7)
+            np.testing.assert_allclose(target_data[:, 0], expected[i + 1], rtol=1e-7, atol=1e-7)
             samples.append(input_data[:, 0])  # First feature (temperature)
         all_values = np.concatenate(samples)
         mean_val = np.mean(all_values)
