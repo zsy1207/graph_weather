@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import torch
 from packaging.version import Version
+from torch_geometric import typing as pyg_typing
 from torch_geometric.transforms import TwoHop
 
 from graph_weather.models.gencast import Denoiser, GraphBuilder, Sampler, WeightedMSELoss
@@ -47,12 +48,16 @@ def test_gencast_noise():
     assert not np.isnan(corrupted_residuals).any()
 
 
-def test_gencast_graph():
+def test_gencast_graph(monkeypatch):
     grid_lat = np.arange(-90, 90, 1)
     grid_lon = np.arange(0, 360, 1)
     graphs = GraphBuilder(grid_lon=grid_lon, grid_lat=grid_lat, splits=4, num_hops=8)
 
-    # compare khop sparse implementation with pyg.
+    # PyG can miss a no-MKL build and select CSR, which needs MKL for sparse matmul.
+    # Use its native COO path for the TwoHop reference on those builds.
+    if not torch.backends.mkl.is_available():
+        monkeypatch.setattr(pyg_typing, "NO_MKL", True)
+
     transform = TwoHop()
     khop_mesh_graph_pyg = graphs.mesh_graph
     for i in range(3):  # 8-hop mesh
